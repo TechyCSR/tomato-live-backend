@@ -1,0 +1,22 @@
+import os
+import uvicorn
+
+
+def main() -> None:
+    """Start the FastAPI server honoring Zoho Catalyst AppSail and standard PORT env vars."""
+    raw_port = (
+        os.getenv("X_ZOHO_CATALYST_LISTEN_PORT")
+        or os.getenv("PORT")
+        or "8000"
+    )
+    port = int(raw_port)
+    uvicorn.run(
+        "app.main:app",
+        host="0.0.0.0",
+        port=port,
+        log_level=os.getenv("LOG_LEVEL", "info").lower(),
+    )
+
+
+if __name__ == "__main__":
+    main()

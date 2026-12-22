@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: tomato
+      POSTGRES_DB: tomato_live
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato_live"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tomato:tomato@postgres:5432/tomato_live
+      REDIS_URL: redis://redis:6379/0
+      AUTO_RUN_MIGRATIONS: "true"
+      RUN_WORKER_IN_PROCESS: "true"
+      ENABLE_EVAL_ENDPOINTS: "true"
+      WEBHOOK_SECRET: whsec_aiopen_r2_test
+      JWT_SECRET: tomato_live_dev_jwt_secret_change_in_prod
+      RATE_LIMIT_ENABLED: "true"
+    ports:
+      - "8000:8000"
+
+volumes:
+  pgdata:
