@@ -26,7 +26,7 @@ _redis_client: aioredis.Redis | None = None
 
 
 def get_redis() -> aioredis.Redis:
-    """Return lazily initialized async Redis client (supports redis:// and rediss://)."""
+    """Return lazily initialized async Redis client backed by BlockingConnectionPool (max 15)."""
     global _redis_client
     if _redis_client is None:
         settings = get_settings()
@@ -34,10 +34,13 @@ def get_redis() -> aioredis.Redis:
             "decode_responses": True,
             "health_check_interval": 30,
             "socket_keepalive": True,
+            "max_connections": 15,
+            "timeout": 10.0,
         }
         if settings.redis_url.startswith("rediss://") and settings.redis_ssl_insecure:
             kwargs["ssl_cert_reqs"] = ssl.CERT_NONE
-        _redis_client = aioredis.from_url(settings.redis_url, **kwargs)
+        pool = aioredis.BlockingConnectionPool.from_url(settings.redis_url, **kwargs)
+        _redis_client = aioredis.Redis(connection_pool=pool)
     return _redis_client
 
 
