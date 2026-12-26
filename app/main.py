@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.rate_limit import RequestContextAndRateLimitMiddleware
 from app.db.migrations import run_migrations
+from app.db.pubsub import close_pubsub_hub
 from app.db.redis import close_redis, get_redis
 from app.db.session import close_db, get_engine
 from app.worker.dispatcher import DispatchWorker
@@ -40,6 +41,7 @@ async def lifespan(app: FastAPI):
     finally:
         if worker is not None:
             await worker.stop()
+        await close_pubsub_hub()
         await close_redis()
         await close_db()
 

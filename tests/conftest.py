@@ -11,6 +11,7 @@ import pytest_asyncio
 
 from app.core.config import get_settings
 from app.db.migrations import run_migrations
+from app.db.pubsub import close_pubsub_hub
 from app.db.redis import close_redis, get_redis
 from app.db.session import close_db, get_session_factory
 from app.main import create_app
@@ -30,6 +31,7 @@ def sign_webhook(body_dict: dict[str, Any], timestamp: int | None = None, secret
 async def setup_database():
     await run_migrations()
     yield
+    await close_pubsub_hub()
     await close_redis()
     await close_db()
 

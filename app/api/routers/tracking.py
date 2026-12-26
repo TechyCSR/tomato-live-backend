@@ -9,8 +9,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import ActorContext, get_sse_actor
-from app.db.redis import get_redis, order_events_channel
-from app.db.session import get_db
+from app.db.pubsub import get_pubsub_hub
+from app.db.session import get_db, get_session_factory
 from app.models.domain import OrderStatus
 from app.services.order_service import get_tracking_snapshot
 
@@ -24,24 +24,17 @@ async def track_order_sse(
     actor: ActorContext = Depends(get_sse_actor),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    """Stream live order status, rider coordinates, and ETA via Server-Sent Events (SSE)."""
-    redis = get_redis()
-    channel = order_events_channel(str(order_id))
-
-    # Subscribe before reading snapshot to avoid missing an intermediate event
-    pubsub = redis.pubsub()
-    await pubsub.subscribe(channel)
-
-    try:
-        snapshot = await get_tracking_snapshot(db=db, order_id=order_id, actor=actor)
-    except Exception:
-        await pubsub.unsubscribe(channel)
-        await pubsub.aclose()
-        raise
+    """Stream live order status, rider coordinates, and ETA via SSE using the shared Pub/Sub hub."""
+    hub = get_pubsub_hub()
 
     async def event_stream() -> AsyncGenerator[str, None]:
         last_keepalive = time.monotonic()
-        try:
+        async with hub.subscribe(str(order_id)) as queue:
+            factory = get_session_factory()
+            async with factory() as stream_db:
+                snapshot = await get_tracking_snapshot(
+                    db=stream_db, order_id=order_id, actor=actor
+                )
             yield f"event: snapshot\ndata: {json.dumps(snapshot)}\n\n"
             if snapshot["status"] in (
                 OrderStatus.DELIVERED.value,
@@ -53,9 +46,8 @@ async def track_order_sse(
                 if await request.is_disconnected():
                     break
 
-                msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.2)
-                if msg is not None and msg.get("type") == "message":
-                    raw_data = msg["data"]
+                try:
+                    raw_data = await asyncio.wait_for(queue.get(), timeout=0.5)
                     try:
                         parsed = json.loads(raw_data)
                         ev_type = parsed.get("type", "update")
@@ -72,15 +64,14 @@ async def track_order_sse(
                         OrderStatus.CANCELLED.value,
                     ):
                         break
-                else:
+                except asyncio.TimeoutError:
                     now_mono = time.monotonic()
                     if now_mono - last_keepalive >= 15.0:
                         yield ": keepalive\n\n"
                         last_keepalive = now_mono
-                    await asyncio.sleep(0.05)
-        finally:
-            await pubsub.unsubscribe(channel)
-            await pubsub.aclose()
+
+    # Authorize and validate order existence eagerly before returning 200 SSE stream
+    await get_tracking_snapshot(db=db, order_id=order_id, actor=actor)
 
     return StreamingResponse(
         event_stream(),
