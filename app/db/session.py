@@ -40,14 +40,8 @@ def normalize_asyncpg_url(raw_url: str) -> tuple[str, dict[str, Any]]:
         mode = sslmode.lower()
         if mode == "disable":
             connect_args["ssl"] = False
-        elif mode in ("verify-ca", "verify-full"):
-            connect_args["ssl"] = ssl.create_default_context()
         else:
-            # Managed cloud providers (Neon, Supabase, Render, Catalyst) commonly use sslmode=require
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            connect_args["ssl"] = ctx
+            connect_args["ssl"] = True
 
     clean_query = urlencode(query_params)
     clean_url = urlunparse(
@@ -77,8 +71,8 @@ def get_engine() -> AsyncEngine:
             clean_url,
             connect_args=connect_args,
             pool_pre_ping=True,
-            pool_size=25,
-            max_overflow=35,
+            pool_size=10,
+            max_overflow=15,
             pool_recycle=1800,
         )
     return _engine
