@@ -6,8 +6,9 @@ High-concurrency food delivery order dispatch and live tracking backend built wi
 
 - **Order API (`app/api/routers/`)**: Role-based JWT auth (`customer`, `restaurant`, `rider`, `admin`), unified JSON error envelope, idempotent order creation (`Idempotency-Key`), and HMAC-SHA256 webhook verification.
 - **Async Dispatch Worker (`app/worker/`)**: Driven by Redis Streams (`stream:dispatch`), Redis GEO (`riders:geo`), 30-second offer expiry sweeps (`dispatch:offer_expiries`), backoff retries for surge queues, and 60-second offline rider reaping. Runs in-process via FastAPI lifespan by default (`RUN_WORKER_IN_PROCESS=true`) or standalone via `python3 -m app.worker.main`.
-- **Location & Live Tracking (`app/services/location_service.py`, `app/api/routers/tracking.py`)**: High-frequency 5s GPS ingestion into Redis GEO + `riders:last_seen` ZSET, real-time Haversine ETA updates, and Redis Pub/Sub $\rightarrow$ SSE streaming at `GET /api/orders/:id/track`.
-- **AI Support (`app/services/support_service.py`)**: `POST /api/support/ask` executes read-only Postgres/Redis tools (`get_order_snapshot`, `get_order_tracking`, `get_dispatch_telemetry`, `classify_delay`) so responses never hallucinate order state.
+- **Location & Live Tracking (`app/services/location_service.py`, `app/db/pubsub.py`, `app/api/routers/tracking.py`)**: High-frequency 5s GPS ingestion into Redis GEO + `riders:last_seen` ZSET, real-time Haversine ETA updates, and a single shared Redis `PSUBSCRIBE order:events:*` Pub/Sub hub fanning out to in-memory `asyncio.Queue`s per SSE subscriber.
+- **Audit Timeline & Rider Stats (`app/models/domain.py`, `alembic/versions/0002_order_timeline_and_indexes.py`)**: Immutable `order_events` timeline (`GET /api/orders/:id/events`) and rider capacity/load stats (`GET /api/riders/:id/stats`).
+- **AI Support (`app/services/support_service.py`)**: `POST /api/support/ask` executes read-only Postgres/Redis tools (`get_order_snapshot`, `get_order_tracking`, `get_dispatch_telemetry`, `get_order_timeline`, `classify_delay`) so responses never hallucinate order state.
 
 ## Quickstart (Docker Compose)
 
@@ -52,7 +53,8 @@ This repository includes `app-config.json` and `run.py` tailored for **Zoho Cata
 - `run.py` binds to `0.0.0.0` and reads `X_ZOHO_CATALYST_LISTEN_PORT` (falling back to `PORT`, then `8000`).
 - `RUN_WORKER_IN_PROCESS=true` keeps the async dispatch worker, offer expiry sweeper, and offline reaper running inside the single AppSail service.
 - `AUTO_RUN_MIGRATIONS=true` automatically applies Alembic migrations (`alembic upgrade head`) on startup.
-- Managed SSL connections (`postgresql+asyncpg://...?sslmode=require` / `postgres://...` and `rediss://...`) are normalized automatically in `app/db/session.py` and `app/db/redis.py`.
+- Managed SSL connections (`postgresql+asyncpg://...?sslmode=require` / `postgres://...` and `rediss://...`) are normalized automatically in `app/db/session.py` (`ssl=True` in `connect_args`) and `app/db/redis.py` (`BlockingConnectionPool` capped at `max_connections=15`, `stream:dispatch` trimmed via `maxlen=5000`).
+- `.catalystignore` excludes local `.venv`, `.env`, tests, and caches while bundling `cp312` dependencies into `./lib` for `python_3_12`.
 
 ### Deploy Steps
 
