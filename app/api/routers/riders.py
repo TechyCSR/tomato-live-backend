@@ -11,8 +11,14 @@ from app.schemas.contracts import (
     RiderLocationRequest,
     RiderLocationResponse,
     RiderOffersResponse,
+    RiderStatsResponse,
 )
-from app.services.dispatch_service import accept_offer, list_rider_offers, reject_offer
+from app.services.dispatch_service import (
+    accept_offer,
+    get_rider_stats,
+    list_rider_offers,
+    reject_offer,
+)
 from app.services.location_service import ingest_rider_location
 
 router = APIRouter(prefix="/api/riders", tags=["Riders & Dispatch"])
@@ -24,6 +30,17 @@ def _assert_rider_access(actor: ActorContext, rider_id: UUID) -> None:
     if actor.role == Role.RIDER and actor.actor_id == rider_id:
         return
     raise AppError(403, "FORBIDDEN", "Cannot act on behalf of another rider")
+
+
+@router.get("/{rider_id}/stats", response_model=RiderStatsResponse)
+async def get_rider_stats_endpoint(
+    rider_id: UUID,
+    actor: ActorContext = Depends(require_roles(Role.RIDER, Role.ADMIN)),
+    db: AsyncSession = Depends(get_db),
+) -> RiderStatsResponse:
+    """Return rider capacity, active load, and online heartbeat status."""
+    _assert_rider_access(actor, rider_id)
+    return await get_rider_stats(db=db, rider_id=rider_id)
 
 
 @router.post("/{rider_id}/location", response_model=RiderLocationResponse)

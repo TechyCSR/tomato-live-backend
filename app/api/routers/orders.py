@@ -7,11 +7,13 @@ from app.core.security import ActorContext, Role, get_current_actor, require_rol
 from app.db.session import get_db
 from app.schemas.contracts import (
     CreateOrderRequest,
+    OrderEventsResponse,
     OrderResponse,
     OrderStatusUpdateRequest,
 )
 from app.services.order_service import (
     create_order,
+    get_order_events_for_actor,
     get_order_for_actor,
     transition_order_status,
 )
@@ -48,6 +50,16 @@ async def get_order_endpoint(
     return await get_order_for_actor(db=db, order_id=order_id, actor=actor)
 
 
+@router.get("/{order_id}/events", response_model=OrderEventsResponse)
+async def get_order_events_endpoint(
+    order_id: UUID,
+    actor: ActorContext = Depends(get_current_actor),
+    db: AsyncSession = Depends(get_db),
+) -> OrderEventsResponse:
+    """Retrieve immutable audit timeline events for an order."""
+    return await get_order_events_for_actor(db=db, order_id=order_id, actor=actor)
+
+
 @router.post("/{order_id}/status", response_model=OrderResponse)
 async def update_order_status_endpoint(
     order_id: UUID,
@@ -61,4 +73,5 @@ async def update_order_status_endpoint(
         order_id=order_id,
         target_status=payload.status,
         actor=actor,
+        reason=payload.reason,
     )

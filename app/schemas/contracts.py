@@ -48,6 +48,7 @@ class OrderResponse(BaseModel):
     delivery_location: LatLng
     surge_multiplier: float
     eta_seconds: int | None = None
+    cancellation_reason: str | None = None
     created_at: datetime
     paid_at: datetime | None = None
     accepted_at: datetime | None = None
@@ -60,6 +61,32 @@ class OrderResponse(BaseModel):
 
 class OrderStatusUpdateRequest(BaseModel):
     status: OrderStatus
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class OrderEventItem(BaseModel):
+    id: UUID
+    order_id: UUID
+    event_type: str
+    actor_id: UUID | None = None
+    actor_role: str | None = None
+    from_status: str | None = None
+    to_status: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class OrderEventsResponse(BaseModel):
+    order_id: UUID
+    events: list[OrderEventItem]
+
+
+class RiderStatsResponse(BaseModel):
+    rider_id: UUID
+    capacity: int
+    active_orders_count: int
+    is_online: bool
+    last_ping_at: datetime | None = None
 
 
 class RiderLocationRequest(BaseModel):

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.security import ActorContext, Role
-from app.models.domain import DispatchOffer, OfferStatus, Order, OrderStatus, PaymentStatus, Rider
+from app.models.domain import DispatchOffer, OfferStatus, Order, OrderEvent, OrderStatus, PaymentStatus, Rider
 from app.schemas.contracts import DelayClassification, SupportAskResponse
 from app.services.geo_utils import haversine_meters
 from app.services.location_service import get_rider_live_state
@@ -125,6 +125,26 @@ class OrderSupportToolkit:
             "offer_status_breakdown": counts,
             "online_free_riders_count": int(online_free_riders),
         }
+
+    async def get_order_timeline(self) -> list[dict[str, Any]]:
+        self.executed_tools.append("get_order_timeline")
+        events = (
+            await self.db.execute(
+                select(OrderEvent)
+                .where(OrderEvent.order_id == self.order_id)
+                .order_by(OrderEvent.created_at.asc())
+            )
+        ).scalars().all()
+        return [
+            {
+                "event_type": e.event_type,
+                "from_status": e.from_status,
+                "to_status": e.to_status,
+                "actor_role": e.actor_role,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in events
+        ]
 
     async def classify_delay(self) -> DelayClassification:
         self.executed_tools.append("classify_delay")
@@ -280,6 +300,14 @@ OPENAI_TOOL_DEFS = [
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_order_timeline",
+            "description": "Fetch immutable chronological state & dispatch audit events for the order.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
 ]
 
 
@@ -422,6 +450,8 @@ async def _run_llm_tool_loop(
                 result = await toolkit.get_dispatch_telemetry()
             elif name == "classify_delay":
                 result = (await toolkit.classify_delay()).model_dump()
+            elif name == "get_order_timeline":
+                result = await toolkit.get_order_timeline()
             else:
                 result = {"error": f"Unknown tool {name}"}
 

@@ -24,12 +24,18 @@ from app.models.domain import (
     IdempotencyKey,
     OfferStatus,
     Order,
+    OrderEvent,
     OrderStatus,
     PaymentStatus,
     Restaurant,
     Rider,
 )
-from app.schemas.contracts import CreateOrderRequest, OrderResponse
+from app.schemas.contracts import (
+    CreateOrderRequest,
+    OrderEventItem,
+    OrderEventsResponse,
+    OrderResponse,
+)
 from app.services.dispatch_service import (
     compute_surge_multiplier,
     enqueue_order_for_dispatch,
@@ -195,6 +201,17 @@ async def create_order(
     )
     db.add(order)
     await db.flush()
+    db.add(
+        OrderEvent(
+            order_id=order.id,
+            event_type="ORDER_PLACED",
+            actor_id=actor.actor_id,
+            actor_role=actor.role.value,
+            from_status=None,
+            to_status=OrderStatus.PLACED.value,
+            details={"surge_multiplier": float(surge)},
+        )
+    )
     await db.refresh(order)
 
     order_resp = serialize_order(order)
@@ -240,6 +257,45 @@ async def get_order_for_actor(
     return serialize_order(order)
 
 
+async def get_order_events_for_actor(
+    db: AsyncSession,
+    order_id: UUID,
+    actor: ActorContext,
+) -> OrderEventsResponse:
+    """Return chronological audit timeline for an authorized order."""
+    order = (
+        await db.execute(select(Order).where(Order.id == order_id))
+    ).scalar_one_or_none()
+    if order is None:
+        raise AppError(404, "ORDER_NOT_FOUND", f"Order {order_id} not found")
+    _assert_order_read_access(order, actor)
+
+    rows = (
+        await db.execute(
+            select(OrderEvent)
+            .where(OrderEvent.order_id == order_id)
+            .order_by(OrderEvent.created_at.asc())
+        )
+    ).scalars().all()
+    return OrderEventsResponse(
+        order_id=order_id,
+        events=[
+            OrderEventItem(
+                id=r.id,
+                order_id=r.order_id,
+                event_type=r.event_type,
+                actor_id=r.actor_id,
+                actor_role=r.actor_role,
+                from_status=r.from_status,
+                to_status=r.to_status,
+                details=r.details or {},
+                created_at=r.created_at,
+            )
+            for r in rows
+        ],
+    )
+
+
 async def get_tracking_snapshot(
     db: AsyncSession,
     order_id: UUID,
@@ -282,6 +338,7 @@ async def transition_order_status(
     order_id: UUID,
     target_status: OrderStatus,
     actor: ActorContext,
+    reason: str | None = None,
 ) -> OrderResponse:
     """
     Validate role permission, enforce the order state machine + payment guard,
@@ -374,6 +431,8 @@ async def transition_order_status(
 
     elif target == OrderStatus.CANCELLED.value:
         order.cancelled_at = now
+        if reason:
+            order.cancellation_reason = reason
         await db.execute(
             update(DispatchOffer)
             .where(
@@ -386,6 +445,18 @@ async def transition_order_status(
             locked_rider.active_orders_count -= 1
 
     order.status = target
+    db.add(
+        OrderEvent(
+            order_id=order.id,
+            event_type="STATUS_CHANGED",
+            actor_id=actor.actor_id,
+            actor_role=actor.role.value,
+            from_status=current,
+            to_status=target,
+            details={"reason": reason} if reason else {},
+            created_at=now,
+        )
+    )
     await db.commit()
 
     # Post-commit async dispatch & pub/sub events

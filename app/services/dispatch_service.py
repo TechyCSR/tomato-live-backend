@@ -25,6 +25,7 @@ from app.models.domain import (
     DispatchStatus,
     OfferStatus,
     Order,
+    OrderEvent,
     OrderStatus,
     Rider,
 )
@@ -34,6 +35,7 @@ from app.schemas.contracts import (
     OrderResponse,
     RiderOfferItem,
     RiderOffersResponse,
+    RiderStatsResponse,
 )
 from app.services.geo_utils import (
     compute_batch_detour_meters,
@@ -57,6 +59,7 @@ def serialize_order(order: Order) -> OrderResponse:
         delivery_location=LatLng(lat=order.delivery_lat, lng=order.delivery_lng),
         surge_multiplier=float(order.surge_multiplier),
         eta_seconds=order.eta_seconds,
+        cancellation_reason=order.cancellation_reason,
         created_at=order.created_at,
         paid_at=order.paid_at,
         accepted_at=order.accepted_at,
@@ -99,7 +102,7 @@ async def compute_surge_multiplier(db: AsyncSession) -> Decimal:
 
 
 async def enqueue_order_for_dispatch(order_id: UUID, attempt: int = 1) -> None:
-    """Push an order onto the Redis Stream for async worker dispatch."""
+    """Push an order onto the Redis Stream (trimmed to ~5000 entries) for async worker dispatch."""
     redis = get_redis()
     await redis.xadd(
         DISPATCH_STREAM_KEY,
@@ -108,6 +111,8 @@ async def enqueue_order_for_dispatch(order_id: UUID, attempt: int = 1) -> None:
             "attempt": str(attempt),
             "enqueued_at": str(time.time()),
         },
+        maxlen=5000,
+        approximate=True,
     )
 
 
@@ -527,6 +532,21 @@ async def accept_offer(
     order.dispatch_status = DispatchStatus.ASSIGNED.value
     order.assigned_at = now
     rider.active_orders_count += 1
+    db.add(
+        OrderEvent(
+            order_id=order.id,
+            event_type="RIDER_ASSIGNED",
+            actor_id=rider.id,
+            actor_role="rider",
+            from_status=order.status,
+            to_status=order.status,
+            details={
+                "offer_id": str(offer.id),
+                "batch_order_id": str(offer.batch_order_id) if offer.batch_order_id else None,
+            },
+            created_at=now,
+        )
+    )
 
     # Compute initial ETA if rider has a known coordinate
     if rider.last_lat is not None and rider.last_lng is not None:
@@ -578,6 +598,22 @@ async def accept_offer(
         order_id=order.id,
         status=offer.status,
         order=serialize_order(order),
+    )
+
+
+async def get_rider_stats(db: AsyncSession, rider_id: UUID) -> RiderStatsResponse:
+    """Return current capacity, active order count, and online status for a rider."""
+    rider = (
+        await db.execute(select(Rider).where(Rider.id == rider_id))
+    ).scalar_one_or_none()
+    if rider is None:
+        raise AppError(404, "RIDER_NOT_FOUND", f"Rider {rider_id} not found")
+    return RiderStatsResponse(
+        rider_id=rider.id,
+        capacity=rider.capacity,
+        active_orders_count=rider.active_orders_count,
+        is_online=rider.is_online,
+        last_ping_at=rider.last_ping_at,
     )
 
 
