@@ -22,13 +22,15 @@ router = APIRouter(prefix="/api/eval", tags=["Evaluation Hooks"])
 
 
 def _jitter_coords(lat: float, lng: float, max_meters: float = 350.0) -> tuple[float, float]:
-    """Place restaurant within a small radius around `near`."""
+    """Place restaurant within a small radius around `near`, clamped to valid WGS84 bounds."""
     r = random.uniform(0.0, max_meters)
     theta = random.uniform(0.0, 2.0 * math.pi)
     d_lat = (r * math.cos(theta)) / 111_320.0
     cos_lat = max(0.1, abs(math.cos(math.radians(lat))))
     d_lng = (r * math.sin(theta)) / (111_320.0 * cos_lat)
-    return round(lat + d_lat, 6), round(lng + d_lng, 6)
+    clamped_lat = max(-90.0, min(90.0, lat + d_lat))
+    clamped_lng = ((lng + d_lng + 180.0) % 360.0) - 180.0
+    return round(clamped_lat, 6), round(clamped_lng, 6)
 
 
 @router.post("/actors", response_model=EvalActorsResponse)

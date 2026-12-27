@@ -12,11 +12,11 @@ from app.db.redis import get_redis
 
 # Generous per-actor ceilings so 100-rider / 300-order simulations never falsely hit 429.
 RATE_LIMIT_RULES: dict[str, tuple[int, int]] = {
-    "location": (120, 60),   # 120 req/min per rider (5s ping = 12 req/min)
-    "orders": (600, 60),     # 600 req/min per actor
-    "offers": (300, 60),     # 300 req/min per actor
-    "support": (60, 60),     # 60 req/min per actor
-    "default": (600, 60),
+    "location": (120, 60),    # 120 req/min per rider (5s ping = 12 req/min)
+    "orders": (2000, 60),     # 2000 req/min per actor (safe for 300-order bursts from 1 restaurant)
+    "offers": (1000, 60),     # 1000 req/min per actor
+    "support": (60, 60),      # 60 req/min per actor
+    "default": (1000, 60),
 }
 
 
@@ -117,12 +117,14 @@ class RequestContextAndRateLimitMiddleware:
             pipe = redis.pipeline()
             pipe.zremrangebyscore(key, 0, window_start)
             pipe.zcard(key)
-            pipe.zadd(key, {member: now_ms})
-            pipe.expire(key, window_sec + 5)
             results = await pipe.execute()
             current_count = int(results[1])
             if current_count >= limit:
                 return False, window_sec
+            add_pipe = redis.pipeline()
+            add_pipe.zadd(key, {member: now_ms})
+            add_pipe.expire(key, window_sec + 5)
+            await add_pipe.execute()
             return True, 0
         except Exception:
             return True, 0
