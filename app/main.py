@@ -67,6 +67,16 @@ def create_app() -> FastAPI:
     app.include_router(support.router)
     app.include_router(eval_router.router)
 
+    @app.get("/", tags=["Health"])
+    async def root() -> dict[str, str]:
+        return {
+            "service": settings.app_name,
+            "version": settings.app_version,
+            "status": "ok",
+            "docs": "/docs",
+            "health": "/health",
+        }
+
     @app.get("/health", tags=["Health"])
     async def healthcheck() -> dict[str, Any]:
         db_ok = False
