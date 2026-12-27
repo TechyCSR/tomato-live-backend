@@ -155,6 +155,7 @@ class Order(Base):
         Numeric(4, 2), nullable=False, default=Decimal("1.00")
     )
     eta_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cancellation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
@@ -229,6 +230,12 @@ class DispatchOffer(Base):
         ),
         Index("ix_dispatch_offers_rider_status", "rider_id", "status", "expires_at"),
         Index(
+            "ix_dispatch_offers_order_rider_status",
+            "order_id",
+            "rider_id",
+            "status",
+        ),
+        Index(
             "ix_dispatch_offers_pending_expires",
             "status",
             "expires_at",
@@ -279,4 +286,28 @@ class IdempotencyKey(Base):
             "idempotency_key",
             name="uq_idempotency_actor_endpoint_key",
         ),
+    )
+
+
+class OrderEvent(Base):
+    """Immutable audit timeline entry for order state and dispatch transitions."""
+
+    __tablename__ = "order_events"
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    order_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("orders.id", ondelete="CASCADE"), nullable=False
+    )
+    event_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    actor_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    actor_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    from_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    to_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    __table_args__ = (
+        Index("ix_order_events_order_created", "order_id", "created_at"),
     )
