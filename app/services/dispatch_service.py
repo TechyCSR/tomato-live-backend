@@ -326,81 +326,81 @@ async def dispatch_order(db: AsyncSession, order_id: UUID) -> bool:
     scored_candidates.sort(key=lambda x: x[0])
 
     # Try candidates in best-score order using strict global lock ordering: riders -> orders -> dispatch_offers
-    for _, chosen_rid, dist_m, batch_order_id in scored_candidates:
-        try:
-            # Lock rider first, then order
-            locked_rider = (
-                await db.execute(
-                    select(Rider).where(Rider.id == chosen_rid).with_for_update()
-                )
-            ).scalar_one_or_none()
-            locked_order = (
-                await db.execute(
-                    select(Order).where(Order.id == order_id).with_for_update()
-                )
-            ).scalar_one_or_none()
+    # First pass uses skip_locked=True to avoid lock convoys under 300-order parallel bursts;
+    # if all candidates were momentarily locked by concurrent workers, fall back to a blocking pass.
+    for use_skip_locked in (True, False):
+        for _, chosen_rid, dist_m, batch_order_id in scored_candidates:
+            try:
+                rider_stmt = select(Rider).where(Rider.id == chosen_rid)
+                rider_stmt = rider_stmt.with_for_update(skip_locked=True) if use_skip_locked else rider_stmt.with_for_update()
+                locked_rider = (await db.execute(rider_stmt)).scalar_one_or_none()
+                if locked_rider is None:
+                    await db.rollback()
+                    continue
 
-            if locked_order is None or locked_order.status != OrderStatus.READY.value or locked_order.assigned_rider_id is not None:
+                locked_order = (
+                    await db.execute(
+                        select(Order).where(Order.id == order_id).with_for_update()
+                    )
+                ).scalar_one_or_none()
+
+                if locked_order is None or locked_order.status != OrderStatus.READY.value or locked_order.assigned_rider_id is not None:
+                    await db.rollback()
+                    return True
+
+                current_pending = (
+                    await db.execute(
+                        select(func.count())
+                        .select_from(DispatchOffer)
+                        .where(
+                            DispatchOffer.rider_id == chosen_rid,
+                            DispatchOffer.status == OfferStatus.PENDING.value,
+                            DispatchOffer.expires_at > now,
+                        )
+                    )
+                ).scalar_one()
+
+                if (locked_rider.active_orders_count + int(current_pending)) >= locked_rider.capacity:
+                    await db.rollback()
+                    continue
+
+                expires_at = now + timedelta(seconds=settings.offer_ttl_seconds)
+                offer = DispatchOffer(
+                    order_id=order_id,
+                    rider_id=chosen_rid,
+                    status=OfferStatus.PENDING.value,
+                    distance_meters=dist_m,
+                    batch_order_id=batch_order_id,
+                    created_at=now,
+                    expires_at=expires_at,
+                )
+                db.add(offer)
+                locked_order.dispatch_status = DispatchStatus.OFFERED.value
+                await db.commit()
+
+                # Schedule 30s expiry check & remove from retry backoff
+                pipe = redis.pipeline()
+                pipe.zadd(OFFER_EXPIRIES_ZSET_KEY, {str(offer.id): expires_at.timestamp()})
+                pipe.zrem(RETRY_BACKOFF_ZSET_KEY, str(order_id))
+                await pipe.execute()
+
+                await redis.publish(
+                    order_events_channel(str(order_id)),
+                    json.dumps(
+                        {
+                            "type": "dispatch_offered",
+                            "order_id": str(order_id),
+                            "offer_id": str(offer.id),
+                            "rider_id": str(chosen_rid),
+                            "expires_at": expires_at.isoformat(),
+                        }
+                    ),
+                )
+                return True
+            except IntegrityError:
+                # Another concurrent dispatcher already created a PENDING offer for this order
                 await db.rollback()
                 return True
-
-            if locked_rider is None:
-                await db.rollback()
-                continue
-
-            current_pending = (
-                await db.execute(
-                    select(func.count())
-                    .select_from(DispatchOffer)
-                    .where(
-                        DispatchOffer.rider_id == chosen_rid,
-                        DispatchOffer.status == OfferStatus.PENDING.value,
-                        DispatchOffer.expires_at > now,
-                    )
-                )
-            ).scalar_one()
-
-            if (locked_rider.active_orders_count + int(current_pending)) >= locked_rider.capacity:
-                await db.rollback()
-                continue
-
-            expires_at = now + timedelta(seconds=settings.offer_ttl_seconds)
-            offer = DispatchOffer(
-                order_id=order_id,
-                rider_id=chosen_rid,
-                status=OfferStatus.PENDING.value,
-                distance_meters=dist_m,
-                batch_order_id=batch_order_id,
-                created_at=now,
-                expires_at=expires_at,
-            )
-            db.add(offer)
-            locked_order.dispatch_status = DispatchStatus.OFFERED.value
-            await db.commit()
-
-            # Schedule 30s expiry check & remove from retry backoff
-            pipe = redis.pipeline()
-            pipe.zadd(OFFER_EXPIRIES_ZSET_KEY, {str(offer.id): expires_at.timestamp()})
-            pipe.zrem(RETRY_BACKOFF_ZSET_KEY, str(order_id))
-            await pipe.execute()
-
-            await redis.publish(
-                order_events_channel(str(order_id)),
-                json.dumps(
-                    {
-                        "type": "dispatch_offered",
-                        "order_id": str(order_id),
-                        "offer_id": str(offer.id),
-                        "rider_id": str(chosen_rid),
-                        "expires_at": expires_at.isoformat(),
-                    }
-                ),
-            )
-            return True
-        except IntegrityError:
-            # Another concurrent dispatcher already created a PENDING offer for this order
-            await db.rollback()
-            return True
 
     await _schedule_retry(order_id, delay_seconds=1.5)
     return False
@@ -645,15 +645,14 @@ async def reject_offer(db: AsyncSession, rider_id: UUID, offer_id: UUID) -> dict
     return {"offer_id": str(offer.id), "status": OfferStatus.REJECTED.value}
 
 
-async def expire_due_offers(db: AsyncSession) -> int:
+async def expire_due_offers(db: AsyncSession, include_db_fallback: bool = False) -> int:
     """Expire timed-out PENDING offers (30s TTL) and re-enqueue their orders."""
     redis = get_redis()
     now = datetime.now(timezone.utc)
     now_ts = time.time()
 
-    due_ids = await redis.zrangebyscore(OFFER_EXPIRIES_ZSET_KEY, "-inf", now_ts)
-    if not due_ids:
-        # Fallback DB check in case an offer wasn't in Redis ZSET
+    due_ids = list(await redis.zrangebyscore(OFFER_EXPIRIES_ZSET_KEY, "-inf", now_ts))
+    if not due_ids or include_db_fallback:
         fallback_res = await db.execute(
             select(DispatchOffer.id)
             .where(
@@ -662,7 +661,12 @@ async def expire_due_offers(db: AsyncSession) -> int:
             )
             .limit(100)
         )
-        due_ids = [str(row[0]) for row in fallback_res.all()]
+        seen = set(due_ids)
+        for row in fallback_res.all():
+            s = str(row[0])
+            if s not in seen:
+                due_ids.append(s)
+                seen.add(s)
         if not due_ids:
             return 0
 

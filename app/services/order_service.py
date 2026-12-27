@@ -348,38 +348,34 @@ async def transition_order_status(
     redis = get_redis()
 
     # Pre-read assigned_rider_id to preserve global lock ordering: riders -> orders -> dispatch_offers
-    pre_row = (
-        await db.execute(select(Order.assigned_rider_id).where(Order.id == order_id))
-    ).one_or_none()
-    if pre_row is None:
-        raise AppError(404, "ORDER_NOT_FOUND", f"Order {order_id} not found")
-
-    pre_rider_id = pre_row[0]
     locked_rider: Rider | None = None
-    if pre_rider_id is not None:
-        locked_rider = (
-            await db.execute(select(Rider).where(Rider.id == pre_rider_id).with_for_update())
-        ).scalar_one_or_none()
+    order: Order | None = None
+    for _ in range(3):
+        pre_row = (
+            await db.execute(select(Order.assigned_rider_id).where(Order.id == order_id))
+        ).one_or_none()
+        if pre_row is None:
+            raise AppError(404, "ORDER_NOT_FOUND", f"Order {order_id} not found")
 
-    order = (
-        await db.execute(select(Order).where(Order.id == order_id).with_for_update())
-    ).scalar_one_or_none()
-    if order is None:
-        await db.rollback()
-        raise AppError(404, "ORDER_NOT_FOUND", f"Order {order_id} not found")
+        pre_rider_id = pre_row[0]
+        locked_rider = None
+        if pre_rider_id is not None:
+            locked_rider = (
+                await db.execute(select(Rider).where(Rider.id == pre_rider_id).with_for_update())
+            ).scalar_one_or_none()
 
-    # If a rider was assigned concurrently between pre-read and order lock, re-lock cleanly
-    if order.assigned_rider_id is not None and order.assigned_rider_id != pre_rider_id:
-        new_rider_id = order.assigned_rider_id
-        await db.rollback()
-        locked_rider = (
-            await db.execute(
-                select(Rider).where(Rider.id == new_rider_id).with_for_update()
-            )
-        ).scalar_one_or_none()
         order = (
             await db.execute(select(Order).where(Order.id == order_id).with_for_update())
-        ).scalar_one()
+        ).scalar_one_or_none()
+        if order is None:
+            await db.rollback()
+            raise AppError(404, "ORDER_NOT_FOUND", f"Order {order_id} not found")
+
+        if order.assigned_rider_id == pre_rider_id:
+            break
+        await db.rollback()
+    else:
+        raise AppError(409, "CONCURRENT_MODIFICATION", "Order rider assignment changed concurrently")
 
     current = order.status
     target = target_status.value

@@ -74,7 +74,9 @@ async def ingest_rider_location(
             sync_pipe.sadd(active_key, *actual_ids)
             await sync_pipe.execute()
 
-        for order in active_orders:
+        active_orders.sort(key=lambda o: o.assigned_at or o.created_at)
+        for idx, order in enumerate(active_orders):
+            extra_leg = 180 * idx
             eta_sec = compute_eta_seconds(
                 rider_lat=payload.lat,
                 rider_lng=payload.lng,
@@ -85,6 +87,7 @@ async def ingest_rider_location(
                 order_status=order.status,
                 speed_mps=speed,
                 pickup_dwell_seconds=settings.pickup_dwell_seconds,
+                extra_leg_seconds=extra_leg,
             )
             order.eta_seconds = eta_sec
             event_payload = {

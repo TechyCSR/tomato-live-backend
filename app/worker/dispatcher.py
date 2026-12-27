@@ -158,6 +158,7 @@ class DispatchWorker:
                     await reap_offline_riders(db)
 
                     if tick % 5 == 0:
+                        await expire_due_offers(db, include_db_fallback=True)
                         # Reclaim unacknowledged stream messages older than 15s
                         try:
                             claimed = await redis.xautoclaim(
