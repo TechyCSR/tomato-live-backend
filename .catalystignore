@@ -1,0 +1,15 @@
+.venv
+.venv/**
+.git
+.git/**
+.env
+.pytest_cache
+.pytest_cache/**
+tests
+tests/**
+scripts
+scripts/**
+**/__pycache__
+**/__pycache__/**
+*.pyc
+.DS_Store

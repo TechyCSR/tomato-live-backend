@@ -1,4 +1,11 @@
 import os
+import sys
+from pathlib import Path
+
+_lib_dir = Path(__file__).resolve().parent / "lib"
+if _lib_dir.is_dir():
+    sys.path.insert(0, str(_lib_dir))
+
 import uvicorn
 
 

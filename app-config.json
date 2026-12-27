@@ -1,11 +1,12 @@
 {
   "command": "python3 -u run.py",
-  "build_path": "./",
-  "stack": "python3_12",
-  "memory": 512,
+  "build_path": ".",
+  "stack": "python_3_12",
   "env_variables": {
     "AUTO_RUN_MIGRATIONS": "true",
     "RUN_WORKER_IN_PROCESS": "true",
     "WEBHOOK_SECRET": "whsec_aiopen_r2_test"
-  }
+  },
+  "memory": 512,
+  "scripts": {}
 }
